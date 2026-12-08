@@ -349,9 +349,11 @@ class DirectVisionTests(unittest.TestCase):
         summarizer._clients = {'modelscope': MagicMock(), 'deepseek': MagicMock()}
         self.assertIsNone(summarizer.homework_image_reader([], lambda: None))
         summarizer.providers.append({'name': 'deepseek', 'models': ['deepseek-v4-pro']})
-        with patch('src.ai.homework_vision.read_images') as read:
-            reader = summarizer.homework_image_reader([], lambda: None); reader(inputs())
-        self.assertEqual(read.call_args.args[1], 'deepseek-flash')
+        with (patch('src.ai.homework_vision.read_images') as read,
+              patch('src.runtime.config.HOMEWORK_VISION_MODEL', 'test-vision-model')):
+            reader = summarizer.homework_image_reader([], lambda: None)
+            reader(inputs())
+        self.assertEqual(read.call_args.args[1], 'test-vision-model')
         summarizer._clients['modelscope'].chat.completions.create.assert_not_called()
 
     def test_preview_budget_preserves_late_board_native_dimensions(self):
