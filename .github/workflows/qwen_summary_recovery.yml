@@ -47,6 +47,7 @@ jobs:
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
         run: |
           python - <<'PY'
+          import hashlib
           import json
           import os
           import smtplib
@@ -87,6 +88,12 @@ jobs:
                   plain = export._build_plain(title, teacher, lectures)
                   if not (export.config.SMTP_EMAIL and export.config.SMTP_PASSWORD and export.config.RECEIVER_EMAILS):
                       raise ValueError('MissingSMTPConfiguration')
+                  expected = 'b5c819f8c422f833d4e97c215473617e7888b8000c12b6e95ba0487a68e096a5'
+                  authorized = [address for address in export.config.RECEIVER_EMAILS
+                                if hashlib.sha256(('icourse-preview-48066363214:' + address.strip().lower()).encode()).hexdigest() == expected]
+                  if len(authorized) != 1:
+                      raise ValueError('RequestedRecipientNotInConfiguration')
+                  export.config.RECEIVER_EMAILS = authorized
                   export.smtplib.SMTP_SSL = ReceiptSMTP
                   print('Submitting one preview email.', flush=True)
                   export._send_html_email(f'[iCourse 课程笔记] {title} 2026-12-03', html, plain, cid_images=images)
