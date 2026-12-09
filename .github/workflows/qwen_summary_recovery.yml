@@ -1,57 +1,97 @@
 name: Qwen Test Summary Recovery
+run-name: One-time iCourse preview email
 
 on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: 'Run containing the encrypted completed ASR/quality result'
+        description: Source run containing the validated preview
         required: true
         type: string
-      automatic_terms:
-        description: 'Extract evidence-bounded keywords in the same summary request'
-        type: boolean
-        default: false
 
 permissions:
-  contents: read
   actions: read
+  contents: read
 
 jobs:
-  summary:
+  email:
+    if: github.ref_name == 'codex/preview-email-48066363214' && inputs.source_run_id == '48088882779' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Validate source ID
-        env:
-          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
-        run: '[[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]'
       - uses: actions/checkout@v4
         with:
+          ref: 447302addfa289baec9c0bfdb0b3d67951006136
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install summary dependencies only
-        run: python -m pip install cryptography openai requests
+      - run: |
+          npm ci --ignore-scripts
+          python -m pip install -r requirements.txt cryptography
       - uses: actions/download-artifact@v4
         with:
-          name: qwen-asr-encrypted-result
-          path: ${{ runner.temp }}/qwen-benchmark
-          run-id: ${{ inputs.source_run_id }}
+          name: qwen-production-published-0
+          run-id: '48088882779'
           github-token: ${{ github.token }}
-      - name: Generate summary from existing encrypted result
+          path: ${{ runner.temp }}/preview-mail
+      - name: Verify and send the approved single-lecture preview
         env:
-          QWEN_ASR_TEST_KEY: ${{ secrets.QWEN_ASR_TEST_KEY }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          AUTO_COURSE_TERMS: ${{ inputs.automatic_terms }}
-        run: python -m scripts.benchmark_qwen_asr summary
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: qwen-asr-encrypted-result
-          path: ${{ runner.temp }}/qwen-benchmark/result.enc
-          if-no-files-found: ignore
-          retention-days: 1
-      - name: Clean private result
-        if: always()
-        run: python -m scripts.benchmark_qwen_asr clean
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
+          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          RECEIVER_EMAILS: ${{ secrets.RECEIVER_EMAILS }}
+          RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import smtplib
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from scripts import export_course as export
+          from scripts import sharded_qwen_pilot as shards
+          from src.data.database import Database
+
+          class ReceiptSMTP(smtplib.SMTP_SSL):
+              def sendmail(self, sender, recipients, message, *args, **kwargs):
+                  rejected = super().sendmail(sender, recipients, message, *args, **kwargs)
+                  print(f'SMTP accepted {len(recipients) - len(rejected)} of {len(recipients)} configured recipient(s).', flush=True)
+                  if rejected:
+                      raise RuntimeError('PartialSMTPDelivery')
+                  return rejected
+
+          try:
+              artifact = Path(os.environ['RUNNER_TEMP']) / 'preview-mail' / 'published.enc'
+              with shards.environment({'QWEN_PRODUCTION_TASK': 'true', 'GITHUB_RUN_ID': '48066363214', 'COURSE_SLOT': '0'}):
+                  files = shards.unseal(artifact, 'published')
+              spec = json.loads(files['specification.json'])
+              course = str(spec['course_id'])
+              lecture = str(spec['lecture']['sub_id'])
+              with TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as scratch:
+                  path = Path(scratch) / 'lecture.db'
+                  path.write_bytes(files['database.db'])
+                  db = Database(str(path))
+                  try:
+                      result = export._query_course(db, course, [lecture])
+                  finally:
+                      db.conn.close()
+                  if result is None or len(result[2]) != 1 or str(result[2][0]['date'])[:10] != '2026-12-03' or not result[2][0]['summary'].strip():
+                      raise ValueError('UnexpectedPreview')
+                  title, teacher, lectures = result
+                  images = {}
+                  html = export._build_html(title, teacher, lectures, cid_images=images)
+                  plain = export._build_plain(title, teacher, lectures)
+                  if not (export.config.SMTP_EMAIL and export.config.SMTP_PASSWORD and export.config.RECEIVER_EMAILS):
+                      raise ValueError('MissingSMTPConfiguration')
+                  export.smtplib.SMTP_SSL = ReceiptSMTP
+                  print('Submitting one preview email.', flush=True)
+                  export._send_html_email(f'[iCourse 课程笔记] {title} 2026-12-03', html, plain, cid_images=images)
+          except Exception as error:
+              code = getattr(error, 'smtp_code', None)
+              print(f'Delivery error type: {type(error).__name__}' + (f'; SMTP status: {code}' if isinstance(code, int) else ''), flush=True)
+              raise SystemExit(1)
+          PY
