@@ -388,7 +388,7 @@ def prepare(runtime):
                     specification['glossary_snapshot'] = glossary_snapshot
                 specification['prepare_phase'] = 'audio_download'
                 scheduler.audio_downloader.schedule(client, course, sub_id, preserve_timestamps=True)
-                handle = scheduler.audio_downloader.get(sub_id, timeout=420)
+                handle = scheduler.audio_downloader.get(sub_id, timeout=900)
                 if handle is None:
                     specification['audio_startup_diagnostics'] = scheduler.audio_downloader.startup_failure(sub_id)
                     raise ValueError('No playable production audio')
