@@ -271,7 +271,7 @@ class AudioDownloader:
                     transport = AACRangeTransport(client, url, allow_session_refresh=True,
                         **({'allow_fresh_session_escalation': True} if self.allow_fresh_session_escalation else {}),
                         limits=Limits(seconds=5400, network_bytes=1_000_000_000, requests=10000),
-                        timeout=(15, 40), attempts=4)
+                        timeout=(10, 20), attempts=7)
                     with self._lock:
                         if self._active.get(sub_id) is not pending: raise _AudioSpawnCancelled()
                         pending.media_transport = transport
