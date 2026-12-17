@@ -192,6 +192,8 @@ class RangeRecoveryPolicy:
 
     @staticmethod
     def delay(code, attempt):
+        if code in ('upstream_connection_error', 'upstream_timeout', 'upstream_premature_eof', 'upstream_retryable_http'):
+            return min(16, 3 * (2 ** attempt))
         return 2*(attempt+1) if code == 'range_not_honored' else 0
 
 
