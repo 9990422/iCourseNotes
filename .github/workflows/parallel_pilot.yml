@@ -18,11 +18,11 @@ name: iCourse Parallel Pilot
       validation_lecture_ranks:
         description: Optional ranks for one isolated course, e.g. 1,2 (max 5; keep single rank at 1)
         type: string
-        default: '1,2,3,4,5'
+        default: '1,2'
       validation_before_date:
         description: Select only recordings strictly before this date (YYYY-MM-DD)
         type: string
-        default: ''
+        default: '2026-11-20'
       validation_on_date:
         description: Require recordings on this exact date (YYYY-MM-DD); never substitute older lectures
         type: string
