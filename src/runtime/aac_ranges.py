@@ -165,6 +165,9 @@ class AACRangeTransport(SignedRangeRelay):
         self.check()
 
     def read(self, start, size, *, index=False):
+        if index and size > 128*1024:
+            return b''.join(self.read(start+i, min(size-i,128*1024), index=True)
+                            for i in range(0,size,128*1024))
         data = self.fetch([(start, start+size-1)])[0]
         if index: self._count('index_bytes', len(data))
         return data
