@@ -1,20 +1,163 @@
 name: Qwen Test Summary Recovery
-run-name: Request November 12 only
+run-name: Computational Physics - 1 lecture notes
+
 on:
   push:
     branches: [codex/course-review-dec17]
     paths: [.github/workflows/qwen_summary_recovery.yml]
+
 permissions:
-  actions: write
+  actions: read
   contents: read
+
 jobs:
-  request:
-    if: github.event.before == '52d79a5d5e0cdc61dd2664e25fee23cdeaf8c0d1' && github.run_attempt == 1
+  email:
+    if: github.ref_name == 'codex/course-review-dec17' && github.event.before == 'b786bce9a39155bd0bbed4d17a95d36878fb2b9a' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 30
     steps:
-      - name: Request only the November 12 recording
+      - uses: actions/checkout@v4
+        with:
+          ref: 6f515853e859d761a9ed885da39fedf190406b83
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          npm ci --ignore-scripts
+          python -m pip install -r requirements.txt cryptography
+      - name: Verify and send the approved 1 lectures
         env:
-          GH_TOKEN: ${{ github.token }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
+          StuId: ${{ secrets.STUID }}
+          UISPsw: ${{ secrets.UISPSW }}
+          UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
+          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          RECEIVER_EMAILS: ${{ secrets.RECEIVER_EMAILS }}
+          RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
         run: |
-          gh workflow run parallel_pilot.yml --repo "$GITHUB_REPOSITORY" --ref codex/course-review-dec17 -f validation_course_id=40296 -f validation_lecture_rank=1 -f validation_lecture_ranks=1 -f validation_on_date=2026-11-12 -f validation_before_date=2026-11-20 -f publish_results=false -f send_email=false -f shard_mode=shared -f automatic_terms=true
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import smtplib
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from scripts import export_course as export
+          from scripts import sharded_qwen_pilot as shards
+          from src.data.database import Database
+
+          class ReceiptSMTP(smtplib.SMTP_SSL):
+              def sendmail(self, sender, recipients, message, *args, **kwargs):
+                  rejected = super().sendmail(sender, recipients, message, *args, **kwargs)
+                  print(f'SMTP accepted {len(recipients) - len(rejected)} of {len(recipients)} configured recipient(s).', flush=True)
+                  if rejected:
+                      raise RuntimeError('PartialSMTPDelivery')
+                  return rejected
+
+          import re
+          import time
+          dates = ["2026-11-12"]
+
+          def assemble(slot, date):
+              from main import login_with_retry
+              from src.api.icourse import ICourseClient
+              from src.ai.summarizer import Summarizer
+              from src.pipeline import summary_review as review
+              import contextlib, io
+              course = '40296'
+              with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                  client = ICourseClient(login_with_retry())
+                  detail = client.get_course_detail(course)
+                  matches = [x for x in detail['lectures'] if x['date']==date]
+                  source, = matches
+                  lecture = str(source['sub_id'])
+                  title, teacher = detail['title'], detail.get('teacher','')
+                  parts = client.get_transcript_segments(lecture) or []
+              text = ' '.join(p['text'] for p in parts)
+              end = max((p['end_ms'] for p in parts), default=0)//1000
+              first = parts[0]['start_ms']//1000 if parts else 0
+              gap = max([0]+[(b['start_ms']-a['end_ms'])//1000 for a,b in zip(parts,parts[1:])])
+              print(f'Transcript coverage: {len(text)} chars, {first} to {end} seconds, max gap {gap}',flush=True)
+              if '计算物理基础' not in title or len(text)<15000 or end<9500 or first>600 or gap>1250:
+                  print('No delivery: insufficient transcript coverage.',flush=True)
+                  raise SystemExit(0)
+              with TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as scratch:
+                  db = None
+                  try:
+                      db = Database(str(Path(scratch)/'new.db'))
+                      db.upsert_course(course,title,teacher)
+                      db.insert_lecture(lecture,course,source['sub_title'],date)
+                      db.update_transcript(lecture,text)
+                      sm = Summarizer()
+                      sm.summary_review_client = lambda: (sm._clients['deepseek'], 'DeepSeek-V4.1-Flash-1017')
+                      def generate():
+                          summary, model = sm.summarize(title,text)
+                          return summary, model, []
+                      note,model,_,state = review.draft(db,course,lecture,text,generate)
+                      state = review.review(db,sm,course,lecture,title,text,note,state=state)
+                      state = review.revise(db,sm,course,lecture,title,text,state=state)
+                      print('Theory review:',state['status'],flush=True)
+                      review.require_accepted(state)
+                      db.update_summary(lecture,state['reviewed_summary'],model)
+                      db.mark_processed(lecture)
+                      title, teacher, lectures = export._query_course(db, course, [lecture])
+                      row = db.get_lecture(lecture)
+                  finally:
+                      db.conn.close()
+              if len(lectures) != 1 or '计算物理基础' not in title or str(lectures[0]['date'])[:10] != date:
+                  raise ValueError('UnexpectedLecture')
+              summary = '本讲采用教学平台字幕整理，可能存在识别误差，未核实课件图片。\n\n' + lectures[0]['summary'].strip()
+              transcript = (row.get('transcript') or '').strip()
+              if not row.get('processed_at') or row.get('error_stage') or len(summary)<300 or not transcript:
+                  raise ValueError('IncompleteLecture')
+              spans = []
+              for match in re.finditer(r'考试|期末|会考|不考|要考|考点|考题|考核|题型|必考|考纲|考到|考不考|考什么|出题|试卷', transcript):
+                  start, end = max(0, match.start()-85), min(len(transcript), match.end()+105)
+                  if spans and start <= spans[-1][1]:
+                      spans[-1][1] = end
+                  else:
+                      spans.append([start, end])
+              if spans:
+                  summary += '\n\n### 与考试相关的转录片段\n\n以下是语音识别节选，可能含误识别、往年情况或否定表述，不能据此直接判断必考范围。\n\n'
+                  for a,b in spans:
+                      excerpt = re.sub(r'\s+', ' ', transcript[a:b]).strip()
+                      summary += '> …' + re.sub(r'([\\*_\[\]$<>!~|])',r'\\\1',excerpt) + '…\n\n'
+              else:
+                  summary += '\n\n### 考点核对\n\n本讲转录未检出常用考试关键词。请以教师正式通知为准。'
+              lectures[0]['summary'] = summary + '\n\n作业图片请与课件核对，考试范围以老师正式通知为准。'
+              images = {}
+              html = export._build_html(title, teacher, lectures, cid_images=images)
+              plain = export._build_plain(title, teacher, lectures)
+              print(f'Validated {date}: {len(transcript)} transcript chars, {len(summary)} note chars, {len(spans)} exam contexts.', flush=True)
+              return (f'[iCourse 课程笔记] {title} {date} 课堂纪要与考点', html, plain, images)
+
+          try:
+              if not (export.config.SMTP_EMAIL and export.config.SMTP_PASSWORD and export.config.RECEIVER_EMAILS):
+                  raise ValueError('MissingSMTPConfiguration')
+              expected = 'b5c819f8c422f833d4e97c215473617e7888b8000c12b6e95ba0487a68e096a5'
+              authorized = [address for address in export.config.RECEIVER_EMAILS
+                            if hashlib.sha256(('icourse-preview-48066363214:' + address.strip().lower()).encode()).hexdigest() == expected]
+              if len(authorized) != 1:
+                  raise ValueError('RequestedRecipientNotInConfiguration')
+              export.config.RECEIVER_EMAILS = authorized
+              export.smtplib.SMTP_SSL = ReceiptSMTP
+              messages = [assemble(i,d) for i,d in enumerate(dates)]
+              for i, message in enumerate(messages):
+                  if i:
+                      time.sleep(8)
+                  print(f'Submitting {dates[i]}', flush=True)
+                  export._send_html_email(*message)
+          except Exception as error:
+              print(f'Delivery stopped: {type(error).__name__}', flush=True)
+              raise SystemExit(1)
+          PY
+
+
+
+
