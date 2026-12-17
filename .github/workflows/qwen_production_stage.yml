@@ -33,6 +33,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
       QWEN_PRODUCTION_TASK: 'true'
+      AUDIO_ACQUISITION: mp4
       POOL_PARENT_RUN_ID: ${{ inputs.parent_run_id }}
       POOL_TICKET: ${{ inputs.ticket }}
       HF_HUB_DISABLE_TELEMETRY: '1'
