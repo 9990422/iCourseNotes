@@ -172,7 +172,7 @@ class RangeRecoveryPolicy:
     attempts: int = 3
 
     def __post_init__(self):
-        if type(self.attempts) is not int or not 1 <= self.attempts <= 4:
+        if type(self.attempts) is not int or not 1 <= self.attempts <= 7:
             raise ValueError('Invalid bounded retry limit')
 
     def decide(self, code, attempt, *, can_refresh):
