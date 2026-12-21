@@ -1,133 +1,170 @@
 name: Qwen Test Summary Recovery
-run-name: Computational Physics - November 12 lecture notes
-
+run-name: Private lecture transcript and slide export
 on:
   push:
-    branches: [codex/course-review-dec17]
+    branches: [codex/lecture-text-dec21]
     paths: [.github/workflows/qwen_summary_recovery.yml]
-
 permissions:
   actions: read
   contents: read
-
 jobs:
-  email:
-    if: github.ref_name == 'codex/course-review-dec17' && github.event.before == 'b59860996b334aa36e6bbdaeee8aeef21ac327c0' && github.run_attempt == 1
+  export:
+    if: github.event.before == 'fffa23df20cadfb19ce391c9b33383ecaaed0615' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6f515853e859d761a9ed885da39fedf190406b83
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: |
-          npm ci --ignore-scripts
-          python -m pip install -r requirements.txt cryptography
+      - run: python -m pip install -r requirements-runtime.txt
       - uses: actions/download-artifact@v4
         with:
-          name: qwen-production-published-0
-          run-id: '50102979493'
+          name: qwen-production-state-0
+          run-id: '49982509355'
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/preview-mail/0
-      - name: Verify and send the approved 3 lectures
+          path: source/0
+      - uses: actions/download-artifact@v4
+        with:
+          name: qwen-production-state-1
+          run-id: '49988414531'
+          github-token: ${{ github.token }}
+          path: source/1
+      - uses: actions/download-artifact@v4
+        with:
+          name: qwen-production-state-2
+          run-id: '49994834327'
+          github-token: ${{ github.token }}
+          path: source/2
+      - uses: actions/download-artifact@v4
+        with:
+          name: qwen-production-state-3
+          run-id: '50004788678'
+          github-token: ${{ github.token }}
+          path: source/3
+      - uses: actions/download-artifact@v4
+        with:
+          name: qwen-production-state-0
+          run-id: '50097261964'
+          github-token: ${{ github.token }}
+          path: source/4
+      - name: Retrieve and encrypt lecture evidence
         env:
+          GH_TOKEN: ${{ github.token }}
+          QWEN_PRODUCTION_TASK: 'true'
           DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
-          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
-          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          RECEIVER_EMAILS: ${{ secrets.RECEIVER_EMAILS }}
-          RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
+          StuId: ${{ secrets.STUID }}
+          UISPsw: ${{ secrets.UISPSW }}
+          UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
         run: |
           python - <<'PY'
-          import hashlib
-          import json
-          import os
-          import smtplib
+          import os,io,contextlib,json,sqlite3,zipfile,time
           from pathlib import Path
-          from tempfile import TemporaryDirectory
-          from scripts import export_course as export
-          from scripts import sharded_qwen_pilot as shards
-          from src.data.database import Database
-
-          class ReceiptSMTP(smtplib.SMTP_SSL):
-              def sendmail(self, sender, recipients, message, *args, **kwargs):
-                  rejected = super().sendmail(sender, recipients, message, *args, **kwargs)
-                  print(f'SMTP accepted {len(recipients) - len(rejected)} of {len(recipients)} configured recipient(s).', flush=True)
-                  if rejected:
-                      raise RuntimeError('PartialSMTPDelivery')
-                  return rejected
-
-          import re
-          import time
-          dates = ["2026-11-12"]
-
-          def assemble(slot, date):
-              artifact = Path(os.environ['RUNNER_TEMP']) / 'preview-mail' / str(slot) / 'published.enc'
-              with shards.environment({'QWEN_PRODUCTION_TASK': 'true', 'GITHUB_RUN_ID': '50075592773', 'COURSE_SLOT': str(slot)}):
-                  files = shards.unseal(artifact, 'published')
-              spec = json.loads(files['specification.json'])
-              course = str(spec['course_id'])
-              lecture = str(spec['lecture']['sub_id'])
-              if course != '40296' or str(spec['lecture']['date'])[:10] != date:
-                  raise ValueError('UnexpectedSelection')
-              with TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as scratch:
-                  path = Path(scratch) / 'lecture.db'
+          from scripts import sharded_qwen_pilot as sh, production_result_export as ex
+          from scripts.production import runtime
+          from src.pipeline.prepared_lecture import assemble_material
+          from PIL import Image
+          from src.api.icourse import ICourseClient,fetch_ppt_image
+          from main import login_with_retry
+          from concurrent.futures import ThreadPoolExecutor
+          out=Path('private')
+          out.mkdir()
+          ex.MAX_EXPORT=256*1024*1024
+          def save(data,i,name):
+              (out/name).write_bytes(ex.encrypt(data,bytes.fromhex('1bae38e705af886cc7272dd1de25c0a7062e05c9d9086e812e31406c22245270'),40296,i))
+          def fetch(item):
+              b=fetch_ppt_image(client,item,3,18)
+              if not b:return
+              try:
+                  im=Image.open(io.BytesIO(b))
+                  im.load()
+                  if im.width<200:return
+                  if im.format=='JPEG':return b
+                  buf=io.BytesIO()
+                  im.convert('RGB').save(buf,'JPEG',quality=94)
+                  return buf.getvalue()
+              except Exception:return
+          sources=[]
+          for i,(date,n) in enumerate(zip(['12-10','12-03','11-26','11-19','11-12'],[35525,35147,35644,34719,36151])):
+              slot=i if i<4 else 0
+              parent='49971759450' if i<4 else '50075592773'
+              with sh.environment({'GITHUB_RUN_ID':parent,'COURSE_SLOT':str(slot)}):
+                  files=sh.unseal(Path('source')/str(i)/'state.enc','state')
+                  spec=json.loads(files['specification.json'])
+                  sub=str(spec['lecture']['sub_id'])
+                  assert str(spec['course_id'])=='40296' and spec['lecture']['date']=='2026-'+date
+                  path=Path(f'{i}.db')
                   path.write_bytes(files['database.db'])
-                  db = Database(str(path))
+                  db=sqlite3.connect(path)
+                  txt=db.execute('select transcript from lectures where sub_id=? and course_id=?',(sub,'40296')).fetchone()[0]
+                  assert len(txt)==n
+                  pages=db.execute('select page_num,created_sec from ppt_pages where sub_id=? order by created_sec',(sub,)).fetchall()
+                  plan=spec['plan']
+                  data=dict(text=txt,date='2026-'+date,pages=pages,duration=plan['audio_seconds'],blocks=[(x['start'],x['end']) for x in plan['blocks']])
                   try:
-                      title, teacher, lectures = export._query_course(db, course, [lecture])
-                      row = db.get_lecture(lecture)
-                  finally:
-                      db.conn.close()
-              if len(lectures) != 1 or '计算物理基础' not in title or str(lectures[0]['date'])[:10] != date:
-                  raise ValueError('UnexpectedLecture')
-              summary = lectures[0]['summary'].strip()
-              transcript = (row.get('transcript') or '').strip()
-              if not row.get('processed_at') or row.get('error_stage') or len(summary)<300 or not transcript:
-                  raise ValueError('IncompleteLecture')
-              spans = []
-              for match in re.finditer(r'考试|期末|会考|不考|要考|考点|考题|考核|题型|必考|考纲|考到|考不考|考什么|出题|试卷', transcript):
-                  start, end = max(0, match.start()-85), min(len(transcript), match.end()+105)
-                  if spans and start <= spans[-1][1]:
-                      spans[-1][1] = end
-                  else:
-                      spans.append([start, end])
-              if spans:
-                  summary += '\n\n### 与考试相关的转录片段\n\n以下是语音识别节选，可能含误识别、往年情况或否定表述，不能据此直接判断必考范围。\n\n'
-                  for a,b in spans:
-                      excerpt = re.sub(r'\s+', ' ', transcript[a:b]).strip()
-                      summary += '> …' + re.sub(r'([\\*_\[\]$<>!~|])',r'\\\1',excerpt) + '…\n\n'
-              else:
-                  summary += '\n\n### 考点核对\n\n本讲转录未检出常用考试关键词。请以教师正式通知为准。'
-              lectures[0]['summary'] = summary + '\n\n作业图片请与课件核对，考试范围以老师正式通知为准。'
-              images = {}
-              html = export._build_html(title, teacher, lectures, cid_images=images)
-              plain = export._build_plain(title, teacher, lectures)
-              print(f'Validated {date}: {len(transcript)} transcript chars, {len(summary)} note chars, {len(spans)} exam contexts.', flush=True)
-              return (f'[iCourse 课程笔记] {title} {date} 课堂纪要与考点', html, plain, images)
-
-          try:
-              if not (export.config.SMTP_EMAIL and export.config.SMTP_PASSWORD and export.config.RECEIVER_EMAILS):
-                  raise ValueError('MissingSMTPConfiguration')
-              expected = 'b5c819f8c422f833d4e97c215473617e7888b8000c12b6e95ba0487a68e096a5'
-              authorized = [address for address in export.config.RECEIVER_EMAILS
-                            if hashlib.sha256(('icourse-preview-48066363214:' + address.strip().lower()).encode()).hexdigest() == expected]
-              if len(authorized) != 1:
-                  raise ValueError('RequestedRecipientNotInConfiguration')
-              export.config.RECEIVER_EMAILS = authorized
-              export.smtplib.SMTP_SSL = ReceiptSMTP
-              messages = [assemble(i,d) for i,d in enumerate(dates)]
-              for i, message in enumerate(messages):
-                  if i:
-                      time.sleep(8)
-                  print(f'Submitting {dates[i]}', flush=True)
-                  export._send_html_email(*message)
-          except Exception as error:
-              print(f'Delivery stopped: {type(error).__name__}', flush=True)
-              raise SystemExit(1)
+                      results=runtime.shared_results(plan,require_complete=False)
+                      mat=assemble_material(plan,results,media_seconds=spec.get('media_seconds'),allow_short_missing=True)
+                      data.update(segments=mat['segments'],gaps=[g for x in mat['full_chunks'] for g in x.get('missing_intervals',[])])
+                  except Exception as err:
+                      print('timing issue',i,type(err).__name__,flush=True)
+                      meta=json.loads(db.execute('select value from meta where key=?',('qwen_pipeline:'+sub,)).fetchone()[0])
+                      data['segments']=meta.get('material',{}).get('segments',[])
+                  save(json.dumps(data,ensure_ascii=False).encode(),i,f'{i}.json.enc')
+                  print('text',i,len(txt),len(data.get('segments',[])),len(pages),flush=True)
+                  sources.append(sub)
+                  db.close()
+          with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+              client=ICourseClient(login_with_retry())
+          for i,sub in enumerate(sources):
+              try:
+                  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                      items=client.get_ppt_list('40296',sub)
+                      with ThreadPoolExecutor(max_workers=4) as pool:
+                          pics=list(pool.map(fetch,items))
+                      buf=io.BytesIO()
+                      with zipfile.ZipFile(buf,'w') as z:
+                          for j,b in enumerate(pics):
+                              if b:z.writestr(f'{j}.jpg',b)
+                          z.writestr('times.json',json.dumps([x['created_sec'] for x in items]))
+                      save(buf.getvalue(),i,f'{i}.zip.enc')
+                  print('pages',i,len(items),sum(bool(b) for b in pics),len(buf.getvalue()),flush=True)
+              except Exception as err:print('page issue',i,type(err).__name__,flush=True)
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-text
+          path: private/*.json.enc
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-slides-0
+          path: private/0.zip.enc
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-slides-1
+          path: private/1.zip.enc
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-slides-2
+          path: private/2.zip.enc
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-slides-3
+          path: private/3.zip.enc
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-slides-4
+          path: private/4.zip.enc
+          retention-days: 1
