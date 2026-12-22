@@ -1,20 +1,20 @@
 name: Qwen Test Summary Recovery
-run-name: Request November 12 only
+run-name: Request mathematical physics only
 on:
   push:
-    branches: [codex/course-review-dec17]
+    branches: [codex/math38361-dec22]
     paths: [.github/workflows/qwen_summary_recovery.yml]
 permissions:
   actions: write
   contents: read
 jobs:
   request:
-    if: github.event.before == 'f72bb835e907930d491a5ee62285956cba371fe1' && github.run_attempt == 1
+    if: github.event.before == '54a8ff0f63dc324b33217c0b053304204d0f12fc' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Request only the November 12 recording
+      - name: Request only the mathematical physics recording
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run parallel_pilot.yml --repo "$GITHUB_REPOSITORY" --ref codex/course-review-dec17 -f validation_course_id=40296 -f validation_lecture_rank=1 -f validation_lecture_ranks=1 -f validation_on_date=2026-11-12 -f validation_before_date=2026-11-20 -f publish_results=false -f send_email=false -f shard_mode=shared -f automatic_terms=true
+          gh workflow run parallel_pilot.yml --repo "$GITHUB_REPOSITORY" --ref codex/math38361-dec22 -f validation_course_id=38361 -f validation_lecture_rank=1 -f validation_lecture_ranks=1,2,3,4,5 -f publish_results=false -f send_email=false -f shard_mode=shared -f automatic_terms=true
