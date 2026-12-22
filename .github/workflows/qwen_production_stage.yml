@@ -65,7 +65,7 @@ jobs:
       if: ${{ steps.authorize.outcome == 'success' }}
       run: python -m scripts.production_pool_stage execute
       env:
-        COURSE_IDS: ${{ steps.authorize.outputs.stage != 'asr' && '40296' || '' }}
+        COURSE_IDS: ${{ steps.authorize.outputs.stage != 'asr' && '38361' || '' }}
         DOUBAO_ASR_ENABLED: ${{ steps.authorize.outputs.stage != 'asr' && vars.DOUBAO_ASR_ENABLED || '' }}
         SUMMARY_PROVIDER_ORDER: ${{ steps.authorize.outputs.stage != 'asr' && vars.SUMMARY_PROVIDER_ORDER || '' }}
         GEMINI_SUMMARY_MODELS: ${{ steps.authorize.outputs.stage != 'asr' && vars.GEMINI_SUMMARY_MODELS || '' }}
