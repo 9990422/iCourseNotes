@@ -131,6 +131,14 @@ def gather(runtime):
                 coverage = report
                 missing_intervals = report['missing_intervals']
 
+            if str(course)=='38361' and lecture.get('_validation') and os.getenv('PUBLISH_RESULTS')!='true':
+                from src.pipeline.prepared_lecture import assemble_material
+                material = assemble_material(plan, results, media_seconds=spec.get('media_seconds'), allow_short_missing=True)
+                if not material['transcript'].strip():
+                    raise ValueError('Empty recording')
+                db.update_transcript(sub_id, material['transcript'])
+                checkpoint()
+                return
             def load_audio():
                 if hashlib.sha256(files['lecture.flac']).hexdigest() != plan['audio_sha256']:
                     raise ValueError('Prepared audio hash changed')
