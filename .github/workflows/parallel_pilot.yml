@@ -10,7 +10,7 @@ name: iCourse Parallel Pilot
       validation_course_id:
         description: Validate latest playable lecture per course, comma-separated IDs (max 5; no publication/email)
         type: string
-        default: '38361'
+        default: '40296'
       validation_lecture_rank:
         description: Reverse rank among actual playable recordings (1 latest, 2 penultimate)
         type: number
@@ -18,7 +18,7 @@ name: iCourse Parallel Pilot
       validation_lecture_ranks:
         description: Optional ranks for one isolated course, e.g. 1,2 (max 5; keep single rank at 1)
         type: string
-        default: '1,2,3,4,5'
+        default: '1'
       validation_before_date:
         description: Select only recordings strictly before this date (YYYY-MM-DD)
         type: string
@@ -173,7 +173,7 @@ jobs:
       StuId: ${{ secrets.STUID }}
       UISPsw: ${{ secrets.UISPSW }}
       UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
-      COURSE_IDS: '38361'
+      COURSE_IDS: '40296'
       COURSE_SESSION_RULES: ${{ secrets.COURSE_SESSION_RULES }}
       COURSE_SESSION_EXCLUSIONS: ${{ secrets.COURSE_SESSION_EXCLUSIONS }}
       COURSE_SESSION_OVERRIDE_DATES: ${{ secrets.COURSE_SESSION_OVERRIDE_DATES }}
@@ -260,7 +260,7 @@ jobs:
       STUID: ${{ secrets.STUID }}
       UISPSW: ${{ secrets.UISPSW }}
       UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
-      COURSE_IDS: '38361'
+      COURSE_IDS: '40296'
       DOUBAO_ASR_API_KEY: ${{ secrets.DOUBAO_ASR_API_KEY }}
       TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
       DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
@@ -290,7 +290,7 @@ jobs:
       StuId: ${{ secrets.STUID }}
       UISPsw: ${{ secrets.UISPSW }}
       UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
-      COURSE_IDS: '38361'
+      COURSE_IDS: '40296'
       COURSE_SESSION_RULES: ${{ secrets.COURSE_SESSION_RULES }}
       COURSE_SESSION_EXCLUSIONS: ${{ secrets.COURSE_SESSION_EXCLUSIONS }}
       COURSE_SESSION_OVERRIDE_DATES: ${{ secrets.COURSE_SESSION_OVERRIDE_DATES }}
