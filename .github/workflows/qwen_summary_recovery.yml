@@ -1,168 +1,20 @@
 name: Qwen Test Summary Recovery
-run-name: Private lecture transcript and slide export
+run-name: Request selected course only
 on:
   push:
-    branches: [codex/math38361-dec22]
+    branches: [codex/asr-40296-1217-m67uc]
     paths: [.github/workflows/qwen_summary_recovery.yml]
 permissions:
-  actions: read
+  actions: write
   contents: read
 jobs:
-  export:
-    if: github.event.before == 'ba636045a63de1b93eb67b9a8c68511cac7ca698' && github.run_attempt == 1
+  request:
+    if: github.event.before == 'ee9b5f54b838d6231e41482b0043db5772dbbec7' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install -r requirements-runtime.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-0
-          run-id: '51039318713'
-          github-token: ${{ github.token }}
-          path: source/0
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-1
-          run-id: '51046127860'
-          github-token: ${{ github.token }}
-          path: source/1
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-2
-          run-id: '51048773167'
-          github-token: ${{ github.token }}
-          path: source/2
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-3
-          run-id: '51057254232'
-          github-token: ${{ github.token }}
-          path: source/3
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-4
-          run-id: '51062708791'
-          github-token: ${{ github.token }}
-          path: source/4
-      - name: Retrieve and encrypt lecture evidence
+      - name: Request only the selected course recording
         env:
           GH_TOKEN: ${{ github.token }}
-          QWEN_PRODUCTION_TASK: 'true'
-          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
-          StuId: ${{ secrets.STUID }}
-          UISPsw: ${{ secrets.UISPSW }}
-          UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
         run: |
-          python - <<'PY'
-          import os,io,contextlib,json,sqlite3,zipfile,time
-          from pathlib import Path
-          from scripts import sharded_qwen_pilot as sh, production_result_export as ex
-          from scripts.production import runtime
-          from src.pipeline.prepared_lecture import assemble_material
-          from PIL import Image
-          from src.api.icourse import ICourseClient,fetch_ppt_image
-          from main import login_with_retry
-          from concurrent.futures import ThreadPoolExecutor
-          out=Path('private')
-          out.mkdir()
-          ex.MAX_EXPORT=256*1024*1024
-          def save(data,i,name):
-              (out/name).write_bytes(ex.encrypt(data,bytes.fromhex('1bae38e705af886cc7272dd1de25c0a7062e05c9d9086e812e31406c22245270'),38361,i))
-          def fetch(item):
-              b=fetch_ppt_image(client,item,3,18)
-              if not b:return
-              try:
-                  im=Image.open(io.BytesIO(b))
-                  im.load()
-                  if im.width<200:return
-                  if im.format=='JPEG':return b
-                  buf=io.BytesIO()
-                  im.convert('RGB').save(buf,'JPEG',quality=94)
-                  return buf.getvalue()
-              except Exception:return
-          sources=[]
-          for i,(parent,slot) in enumerate([('51019524464',0),('51019524464',1),('51019524464',2),('51019524464',3),('51019524464',4)]):
-              with sh.environment({'GITHUB_RUN_ID':parent,'COURSE_SLOT':str(slot)}):
-                  files=sh.unseal(Path('source')/str(i)/'state.enc','state')
-                  spec=json.loads(files['specification.json'])
-                  sub=str(spec['lecture']['sub_id'])
-                  assert str(spec['course_id'])=='38361' and spec['lecture']['date']==['2026-12-17','2026-12-15','2026-12-10','2026-12-08','2026-12-03'][i]
-                  path=Path(f'{i}.db')
-                  path.write_bytes(files['database.db'])
-                  db=sqlite3.connect(path)
-                  txt=db.execute('select transcript from lectures where sub_id=? and course_id=?',(sub,'38361')).fetchone()[0]
-                  assert txt.strip()
-                  pages=db.execute('select page_num,created_sec from ppt_pages where sub_id=? order by created_sec',(sub,)).fetchall()
-                  plan=spec['plan']
-                  data=dict(text=txt,date=spec['lecture']['date'],pages=pages,duration=plan['audio_seconds'],blocks=[(x['start'],x['end']) for x in plan['blocks']])
-                  try:
-                      results=runtime.shared_results(plan,require_complete=False)
-                      mat=assemble_material(plan,results,media_seconds=spec.get('media_seconds'),allow_short_missing=True)
-                      data.update(segments=mat['segments'],gaps=[g for x in mat['full_chunks'] for g in x.get('missing_intervals',[])])
-                  except Exception as err:
-                      print('timing issue',i,type(err).__name__,flush=True)
-                      meta=json.loads(db.execute('select value from meta where key=?',('qwen_pipeline:'+sub,)).fetchone()[0])
-                      data['segments']=meta.get('material',{}).get('segments',[])
-                  save(json.dumps(data,ensure_ascii=False).encode(),i,f'{i}.json.enc')
-                  print('text',i,len(txt),len(data.get('segments',[])),len(pages),flush=True)
-                  sources.append(sub)
-                  db.close()
-          with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-              client=ICourseClient(login_with_retry())
-          for i,sub in enumerate(sources):
-              try:
-                  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-                      items=client.get_ppt_list('38361',sub)
-                      with ThreadPoolExecutor(max_workers=4) as pool:
-                          pics=list(pool.map(fetch,items))
-                      buf=io.BytesIO()
-                      with zipfile.ZipFile(buf,'w') as z:
-                          for j,b in enumerate(pics):
-                              if b:z.writestr(f'{j}.jpg',b)
-                          z.writestr('times.json',json.dumps([x['created_sec'] for x in items]))
-                      save(buf.getvalue(),i,f'{i}.zip.enc')
-                  print('pages',i,len(items),sum(bool(b) for b in pics),len(buf.getvalue()),flush=True)
-              except Exception as err:print('page issue',i,type(err).__name__,flush=True)
-          PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-text
-          path: private/*.json.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-0
-          path: private/0.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-1
-          path: private/1.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-2
-          path: private/2.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-3
-          path: private/3.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-4
-          path: private/4.zip.enc
-          retention-days: 1
+          gh workflow run parallel_pilot.yml --repo "$GITHUB_REPOSITORY" --ref codex/asr-40296-1217-m67uc -f validation_course_id=40296 -f validation_lecture_rank=1 -f validation_lecture_ranks=1 -f validation_on_date=2026-12-17 -f publish_results=false -f send_email=false -f shard_mode=shared -f automatic_terms=true
