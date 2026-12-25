@@ -1,20 +1,73 @@
 name: Qwen Test Summary Recovery
-run-name: Request selected course only
+run-name: Check 24 Dec playback and export encrypted audio
 on:
   push:
     branches: [codex/asr-40296-1224-0zgqo]
     paths: [.github/workflows/qwen_summary_recovery.yml]
 permissions:
-  actions: write
   contents: read
 jobs:
-  request:
-    if: github.event.before == '6087b963378a1a495a82ce321d43ded4ce72df60' && github.run_attempt == 1
+  audio:
+    if: github.event.before == '337c9a1725b4b0f8afb2b5bcad74bb1bb6d67447' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 45
     steps:
-      - name: Request only the selected course recording
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-runtime.txt imageio-ffmpeg
+      - name: Check authorized playback and prepare private audio
         env:
-          GH_TOKEN: ${{ github.token }}
+          StuId: ${{ secrets.STUID }}
+          UISPsw: ${{ secrets.UISPSW }}
+          UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
+          COURSE_IDS: '40296'
         run: |
-          gh workflow run parallel_pilot.yml --repo "$GITHUB_REPOSITORY" --ref codex/asr-40296-1224-0zgqo -f validation_course_id=40296 -f validation_lecture_rank=1 -f validation_lecture_ranks=1 -f validation_on_date=2026-12-24 -f publish_results=false -f send_email=false -f shard_mode=shared -f automatic_terms=true
+          python - <<'PY'
+          import os,contextlib,subprocess,logging,imageio_ffmpeg
+          from pathlib import Path
+          from main import login_with_retry
+          from src.api.icourse import ICourseClient
+          from scripts import production_result_export as ex
+          logging.disable(logging.CRITICAL)
+          ex.MAX_EXPORT=512*1024**2
+          key=bytes.fromhex('a993846b8493be6cfe7734b50a9377558b381cec96f6ddde77a3ef8608149655')
+          with open(os.devnull,'w') as sink:
+              with contextlib.redirect_stdout(sink),contextlib.redirect_stderr(sink):
+                  c=ICourseClient(login_with_retry())
+              for cid in ['40296']:
+                  status='listing'
+                  try:
+                      with contextlib.redirect_stdout(sink),contextlib.redirect_stderr(sink):
+                          ls=c.get_course_detail(cid)['lectures']
+                      matches=[l for l in ls if str(l['date'])[:10]=='2026-12-24']
+                      print('CHECK',cid,'matches',len(matches),'playbacks',sum(bool(l.get('has_playback')) for l in matches),'December dates',sorted(set(str(l['date'])[:10] for l in ls if str(l['date']).startswith('2026-12-'))),flush=True)
+                      for l in matches:
+                          if not l.get('has_playback'):continue
+                          status='playback'
+                          with contextlib.redirect_stdout(sink),contextlib.redirect_stderr(sink):
+                              sub=str(l['sub_id'])
+                              info=c.get_sub_info(cid,sub)
+                              if not (info.get('video_list') or any(k!='now' for k in (info.get('playurl') or {}))):continue
+                              url=c.get_video_url(cid,sub)
+                              if not url:continue
+                              status='download'
+                              c.download_video(url,cid+'.mp4',1024*1024)
+                              status='convert'
+                              subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-i',cid+'.mp4','-vn','-ac','1','-ar','16000','-sample_fmt','s16',cid+'.flac'],check=True,stdout=sink,stderr=sink)
+                              status='seal'
+                              data=Path(cid+'.flac').read_bytes()
+                              Path(cid+'.flac.enc').write_bytes(ex.encrypt(data,key,int(cid),0))
+                          print('SEALED',cid,len(data),flush=True)
+                          break
+                  except Exception as e:print('ISSUE',cid,status,type(e).__name__,flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-lecture-audio
+          path: '*.flac.enc'
+          retention-days: 1
