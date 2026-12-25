@@ -1,5 +1,5 @@
 name: Qwen Test Summary Recovery
-run-name: Check 24 Dec playback and export encrypted audio
+run-name: Verify Dec 24 physics media durations
 on:
   push:
     branches: [codex/asr-40296-1224-0zgqo]
@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   audio:
-    if: github.event.before == '337c9a1725b4b0f8afb2b5bcad74bb1bb6d67447' && github.run_attempt == 1
+    if: github.event.before == 'b116aa0b0afcefaeb5fa0c0fe2571c9b8ce38dd9' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-runtime.txt imageio-ffmpeg
-      - name: Check authorized playback and prepare private audio
+      - name: Verify playback durations
         env:
           StuId: ${{ secrets.STUID }}
           UISPsw: ${{ secrets.UISPSW }}
@@ -52,22 +52,23 @@ jobs:
                               sub=str(l['sub_id'])
                               info=c.get_sub_info(cid,sub)
                               if not (info.get('video_list') or any(k!='now' for k in (info.get('playurl') or {}))):continue
-                              url=c.get_video_url(cid,sub)
-                              if not url:continue
-                              status='download'
-                              c.download_video(url,cid+'.mp4',1024*1024)
-                              status='convert'
-                              subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-i',cid+'.mp4','-vn','-ac','1','-ar','16000','-sample_fmt','s16',cid+'.flac'],check=True,stdout=sink,stderr=sink)
-                              status='seal'
-                              data=Path(cid+'.flac').read_bytes()
-                              Path(cid+'.flac.enc').write_bytes(ex.encrypt(data,key,int(cid),0))
-                          print('SEALED',cid,len(data),flush=True)
+                              import re
+                              urls=[v.get('preview_url') for v in (info.get('video_list') or {}).values() if isinstance(v,dict)]
+                              urls.extend(v for k,v in (info.get('playurl') or {}).items() if k!='now')
+                              urls=list(dict.fromkeys(v for v in urls if isinstance(v,str) and v.endswith('.mp4')))
+                              slides=c.get_ppt_list(cid,sub)
+                          print('CHECK media count',len(urls),'slides',len(slides),'last slide seconds',max([int(float(x['created_sec'])) for x in slides] or [0]),flush=True)
+                          import subprocess
+                          for i,u in enumerate(urls):
+                              status='inspect'
+                              with contextlib.redirect_stdout(sink),contextlib.redirect_stderr(sink):
+                                  url=c.sign_video_url(u,now=int(info['now']) if info.get('now') else None)
+                                  f=str(i)+'.mp4'
+                                  c.download_video(url,f,1024*1024)
+                                  p=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-hide_banner','-i',f],capture_output=True,text=True,errors='ignore')
+                                  m=re.search(r'Duration: ([0-9:.]+)',p.stderr)
+                                  a=p.stderr.count('Audio:')
+                              print('CHECK stream',i,'bytes',Path(f).stat().st_size,'duration',m.group(1) if m else None,'audio tracks',a,flush=True)
                           break
                   except Exception as e:print('ISSUE',cid,status,type(e).__name__,flush=True)
           PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-lecture-audio
-          path: '*.flac.enc'
-          retention-days: 1
