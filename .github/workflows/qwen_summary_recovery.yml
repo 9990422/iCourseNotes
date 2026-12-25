@@ -1,20 +1,87 @@
 name: Qwen Test Summary Recovery
-run-name: Request selected course only
+run-name: Private lecture transcript export
 on:
   push:
     branches: [codex/asr-38361-1222-67crv]
     paths: [.github/workflows/qwen_summary_recovery.yml]
 permissions:
-  actions: write
+  actions: read
   contents: read
 jobs:
-  request:
-    if: github.event.before == '65db50a526efb4f1aca5823854ad0a591711f685' && github.run_attempt == 1
+  export:
+    if: github.event.before == '9013796ed2d3976402f1a3b5589a91a0f2d7e86b' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 55
     steps:
-      - name: Request only the selected course recording
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-runtime.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: qwen-production-state-0
+          run-id: '51635795395'
+          github-token: ${{ github.token }}
+          path: source/0
+      - name: Retrieve and encrypt lecture evidence
         env:
           GH_TOKEN: ${{ github.token }}
+          QWEN_PRODUCTION_TASK: 'true'
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
         run: |
-          gh workflow run parallel_pilot.yml --repo "$GITHUB_REPOSITORY" --ref codex/asr-38361-1222-67crv -f validation_course_id=38361 -f validation_lecture_rank=1 -f validation_lecture_ranks=1 -f validation_on_date=2026-12-22 -f publish_results=false -f send_email=false -f shard_mode=shared -f automatic_terms=true
+          python - <<'PY'
+          import os,io,contextlib,json,sqlite3,zipfile,time
+          from pathlib import Path
+          from scripts import sharded_qwen_pilot as sh, production_result_export as ex
+          from scripts.production import runtime
+          from src.pipeline.prepared_lecture import assemble_material
+          from PIL import Image
+          from src.api.icourse import ICourseClient,fetch_ppt_image
+          from main import login_with_retry
+          from concurrent.futures import ThreadPoolExecutor
+          out=Path('private')
+          out.mkdir()
+          ex.MAX_EXPORT=256*1024*1024
+          def save(data,i,name):
+              (out/name).write_bytes(ex.encrypt(data,bytes.fromhex('3d047fa4b5fcf26812fc387aa3b73c074d8120818fb2793e3b1b591a78c81b40'),38361,i))
+          sources=[]
+          for i,(parent,slot) in enumerate([('51575276548', 0)]):
+              with sh.environment({'GITHUB_RUN_ID':parent,'COURSE_SLOT':str(slot)}):
+                  files=sh.unseal(Path('source')/str(i)/'state.enc','state')
+                  spec=json.loads(files['specification.json'])
+                  sub=str(spec['lecture']['sub_id'])
+                  assert str(spec['course_id'])=='38361' and spec['lecture']['date']==['2026-12-22'][i]
+                  path=Path(f'{i}.db')
+                  path.write_bytes(files['database.db'])
+                  db=sqlite3.connect(path)
+                  txt=db.execute('select transcript from lectures where sub_id=? and course_id=?',(sub,'38361')).fetchone()[0]
+                  txt=txt or ""
+                  pages=db.execute('select page_num,created_sec from ppt_pages where sub_id=? order by created_sec',(sub,)).fetchall()
+                  plan=spec['plan']
+                  data=dict(text=txt,date=spec['lecture']['date'],pages=pages,duration=plan['audio_seconds'],blocks=[(x['start'],x['end']) for x in plan['blocks']])
+                  try:
+                      results=runtime.shared_results(plan,require_complete=False)
+                      mat=assemble_material(plan,results,media_seconds=spec.get('media_seconds'),allow_short_missing=True)
+                      if not txt.strip():
+                          txt=mat['transcript']
+                          data['text']=txt
+                      data.update(segments=mat['segments'],gaps=[g for x in mat['full_chunks'] for g in x.get('missing_intervals',[])])
+                  except Exception as err:
+                      print('timing issue',i,type(err).__name__,flush=True)
+                      meta=json.loads(db.execute('select value from meta where key=?',('qwen_pipeline:'+sub,)).fetchone()[0])
+                      data['segments']=meta.get('material',{}).get('segments',[])
+                  assert txt.strip()
+                  save(json.dumps(data,ensure_ascii=False).encode(),i,f'{i}.json.enc')
+                  print('text',i,len(txt),len(data.get('segments',[])),len(pages),flush=True)
+                  sources.append(sub)
+                  db.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-text
+          path: private/*.json.enc
+          retention-days: 1
