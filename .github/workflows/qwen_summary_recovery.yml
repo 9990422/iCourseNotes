@@ -1,17 +1,16 @@
 name: Qwen Test Summary Recovery
-run-name: Private lecture transcript and slide export
+run-name: Private slide review 37988 slides
 on:
   push:
-    branches: [codex/math38361-dec22]
+    branches: [codex/asr-37988-slides-zv3yo]
     paths: [.github/workflows/qwen_summary_recovery.yml]
 permissions:
-  actions: read
   contents: read
 jobs:
-  export:
-    if: github.event.before == 'ba636045a63de1b93eb67b9a8c68511cac7ca698' && github.run_attempt == 1
+  audio:
+    if: github.event.before == '21406f4f3559e071ae12f2a447550f3908f95352' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,150 +18,64 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements-runtime.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-0
-          run-id: '51039318713'
-          github-token: ${{ github.token }}
-          path: source/0
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-1
-          run-id: '51046127860'
-          github-token: ${{ github.token }}
-          path: source/1
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-2
-          run-id: '51048773167'
-          github-token: ${{ github.token }}
-          path: source/2
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-3
-          run-id: '51057254232'
-          github-token: ${{ github.token }}
-          path: source/3
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-4
-          run-id: '51062708791'
-          github-token: ${{ github.token }}
-          path: source/4
-      - name: Retrieve and encrypt lecture evidence
+      - run: python -m pip install -r requirements-runtime.txt imageio-ffmpeg
+      - name: Check authorized playback and prepare private audio
         env:
-          GH_TOKEN: ${{ github.token }}
-          QWEN_PRODUCTION_TASK: 'true'
-          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
           StuId: ${{ secrets.STUID }}
           UISPsw: ${{ secrets.UISPSW }}
           UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
+          COURSE_IDS: '37988'
         run: |
           python - <<'PY'
-          import os,io,contextlib,json,sqlite3,zipfile,time
+          import os, contextlib, subprocess, logging, imageio_ffmpeg, time, re
           from pathlib import Path
-          from scripts import sharded_qwen_pilot as sh, production_result_export as ex
-          from scripts.production import runtime
-          from src.pipeline.prepared_lecture import assemble_material
-          from PIL import Image
-          from src.api.icourse import ICourseClient,fetch_ppt_image
           from main import login_with_retry
+          from src.api.icourse import ICourseClient
+          from scripts import production_result_export as ex
+          logging.disable(logging.CRITICAL)
+          from src.api.icourse import fetch_ppt_image
+          from PIL import Image
           from concurrent.futures import ThreadPoolExecutor
-          out=Path('private')
-          out.mkdir()
-          ex.MAX_EXPORT=256*1024*1024
-          def save(data,i,name):
-              (out/name).write_bytes(ex.encrypt(data,bytes.fromhex('1bae38e705af886cc7272dd1de25c0a7062e05c9d9086e812e31406c22245270'),38361,i))
-          def fetch(item):
-              b=fetch_ppt_image(client,item,3,18)
-              if not b:return
+          import io,zipfile,json,sys
+          report=sys.stdout
+          cid='37988'
+          keys={"1117":"48b0de695be57b41ece6c1723d8664633621ca38c7645701a380d8de53ec7e0f","1124":"7adb3d7c80885ad233e7d54227306458a15a21d4095a396973e624bd9c0f3d2f","1126":"9de2ba83e8cdc8041f469a2ef77e2ed4f81c9cd325ec1436a4af95b489b7db06","1201":"c087e648b71f2dceafcdba9b19433885417b7cd726ac4b70d40e27b3f05e7b0b","1208":"18b4e3c6761e9e71a8e6f8567d58f430534fbe6edf345ffe74aeaab3ba08e071","1210":"57b2a30b2eff26ad1bede5d077f6541ccb6c9b30cc623c603d5836e26b75e709","1215":"6336f0e04d0deb703a99b5b8f2dd3e022f5a7b79fe071df8306528817f7af51f","1222":"64bf08064ba0a84bac9802436bbf9a05c86d921eb1088b2e752fd56aa4c6c545","1224":"c61df31e470374044eab2a3deea058ffa6a06ec3b1c11c4efc75b1bc8b056b7a"}
+          def jpg(item):
               try:
-                  im=Image.open(io.BytesIO(b))
-                  im.load()
-                  if im.width<200:return
-                  if im.format=='JPEG':return b
+                  im=Image.open(io.BytesIO(fetch_ppt_image(c,item,2,14)))
+                  im.thumbnail((1080,810))
                   buf=io.BytesIO()
-                  im.convert('RGB').save(buf,'JPEG',quality=94)
+                  im.convert('RGB').save(buf,'JPEG',quality=78)
                   return buf.getvalue()
-              except Exception:return
-          sources=[]
-          for i,(parent,slot) in enumerate([('51019524464',0),('51019524464',1),('51019524464',2),('51019524464',3),('51019524464',4)]):
-              with sh.environment({'GITHUB_RUN_ID':parent,'COURSE_SLOT':str(slot)}):
-                  files=sh.unseal(Path('source')/str(i)/'state.enc','state')
-                  spec=json.loads(files['specification.json'])
-                  sub=str(spec['lecture']['sub_id'])
-                  assert str(spec['course_id'])=='38361' and spec['lecture']['date']==['2026-12-17','2026-12-15','2026-12-10','2026-12-08','2026-12-03'][i]
-                  path=Path(f'{i}.db')
-                  path.write_bytes(files['database.db'])
-                  db=sqlite3.connect(path)
-                  txt=db.execute('select transcript from lectures where sub_id=? and course_id=?',(sub,'38361')).fetchone()[0]
-                  assert txt.strip()
-                  pages=db.execute('select page_num,created_sec from ppt_pages where sub_id=? order by created_sec',(sub,)).fetchall()
-                  plan=spec['plan']
-                  data=dict(text=txt,date=spec['lecture']['date'],pages=pages,duration=plan['audio_seconds'],blocks=[(x['start'],x['end']) for x in plan['blocks']])
-                  try:
-                      results=runtime.shared_results(plan,require_complete=False)
-                      mat=assemble_material(plan,results,media_seconds=spec.get('media_seconds'),allow_short_missing=True)
-                      data.update(segments=mat['segments'],gaps=[g for x in mat['full_chunks'] for g in x.get('missing_intervals',[])])
-                  except Exception as err:
-                      print('timing issue',i,type(err).__name__,flush=True)
-                      meta=json.loads(db.execute('select value from meta where key=?',('qwen_pipeline:'+sub,)).fetchone()[0])
-                      data['segments']=meta.get('material',{}).get('segments',[])
-                  save(json.dumps(data,ensure_ascii=False).encode(),i,f'{i}.json.enc')
-                  print('text',i,len(txt),len(data.get('segments',[])),len(pages),flush=True)
-                  sources.append(sub)
-                  db.close()
-          with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-              client=ICourseClient(login_with_retry())
-          for i,sub in enumerate(sources):
-              try:
-                  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-                      items=client.get_ppt_list('38361',sub)
-                      with ThreadPoolExecutor(max_workers=4) as pool:
-                          pics=list(pool.map(fetch,items))
-                      buf=io.BytesIO()
-                      with zipfile.ZipFile(buf,'w') as z:
-                          for j,b in enumerate(pics):
-                              if b:z.writestr(f'{j}.jpg',b)
-                          z.writestr('times.json',json.dumps([x['created_sec'] for x in items]))
-                      save(buf.getvalue(),i,f'{i}.zip.enc')
-                  print('pages',i,len(items),sum(bool(b) for b in pics),len(buf.getvalue()),flush=True)
-              except Exception as err:print('page issue',i,type(err).__name__,flush=True)
+              except Exception:return None
+          ex.MAX_EXPORT=128*1024**2
+          with open(os.devnull,'w') as sink,contextlib.redirect_stdout(sink),contextlib.redirect_stderr(sink):
+              for k,pub in keys.items():
+                  dt='2026-'+k[:2]+'-'+k[2:]
+                  for attempt in range(2):
+                      try:
+                          c=ICourseClient(login_with_retry())
+                          subs={str(x['sub_id']) for x in c.get_course_detail(cid)['lectures'] if str(x['date'])[:10]==dt and x.get('has_playback')}
+                          if len(subs)!=1:break
+                          items=c.get_ppt_list(cid,subs.pop())
+                          buf=io.BytesIO()
+                          n=0
+                          with zipfile.ZipFile(buf,'w') as z, ThreadPoolExecutor(max_workers=3) as pool:
+                              times=[]
+                              for item,data in zip(items,pool.map(jpg,items)):
+                                  if data:
+                                      times.append(float(item['created_sec']))
+                                      z.writestr(str(n)+'.jpg',data)
+                                      n+=1
+                              z.writestr('times.json',json.dumps(times))
+                          print('CHECK',k,n,len(items),file=report,flush=True)
+                          if n:Path(k+'.slides.enc').write_bytes(ex.encrypt(buf.getvalue(),bytes.fromhex(pub),int(cid),1))
+                          break
+                      except Exception as e:print('ISSUE',k,type(e).__name__,file=report,flush=True)
           PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: private-text
-          path: private/*.json.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-0
-          path: private/0.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-1
-          path: private/1.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-2
-          path: private/2.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-3
-          path: private/3.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-4
-          path: private/4.zip.enc
+          name: optics-slides
+          path: '*.slides.enc'
           retention-days: 1
