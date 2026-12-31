@@ -1,17 +1,16 @@
 name: Qwen Test Summary Recovery
-run-name: Private lecture transcript and slide export
+run-name: Private audio 37988 2026-12-10
 on:
   push:
-    branches: [codex/math38361-dec22]
+    branches: [codex/asr-37988-1210-p1afw]
     paths: [.github/workflows/qwen_summary_recovery.yml]
 permissions:
-  actions: read
   contents: read
 jobs:
-  export:
-    if: github.event.before == 'ba636045a63de1b93eb67b9a8c68511cac7ca698' && github.run_attempt == 1
+  audio:
+    if: github.event.before == '21406f4f3559e071ae12f2a447550f3908f95352' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,150 +18,81 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements-runtime.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-0
-          run-id: '51039318713'
-          github-token: ${{ github.token }}
-          path: source/0
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-1
-          run-id: '51046127860'
-          github-token: ${{ github.token }}
-          path: source/1
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-2
-          run-id: '51048773167'
-          github-token: ${{ github.token }}
-          path: source/2
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-3
-          run-id: '51057254232'
-          github-token: ${{ github.token }}
-          path: source/3
-      - uses: actions/download-artifact@v4
-        with:
-          name: qwen-production-state-4
-          run-id: '51062708791'
-          github-token: ${{ github.token }}
-          path: source/4
-      - name: Retrieve and encrypt lecture evidence
+      - run: python -m pip install -r requirements-runtime.txt imageio-ffmpeg
+      - name: Check authorized playback and prepare private audio
         env:
-          GH_TOKEN: ${{ github.token }}
-          QWEN_PRODUCTION_TASK: 'true'
-          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
           StuId: ${{ secrets.STUID }}
           UISPsw: ${{ secrets.UISPSW }}
           UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
+          COURSE_IDS: '37988'
         run: |
           python - <<'PY'
-          import os,io,contextlib,json,sqlite3,zipfile,time
+          import os, contextlib, subprocess, logging, imageio_ffmpeg, time, re
           from pathlib import Path
-          from scripts import sharded_qwen_pilot as sh, production_result_export as ex
-          from scripts.production import runtime
-          from src.pipeline.prepared_lecture import assemble_material
-          from PIL import Image
-          from src.api.icourse import ICourseClient,fetch_ppt_image
           from main import login_with_retry
-          from concurrent.futures import ThreadPoolExecutor
-          out=Path('private')
-          out.mkdir()
-          ex.MAX_EXPORT=256*1024*1024
-          def save(data,i,name):
-              (out/name).write_bytes(ex.encrypt(data,bytes.fromhex('1bae38e705af886cc7272dd1de25c0a7062e05c9d9086e812e31406c22245270'),38361,i))
-          def fetch(item):
-              b=fetch_ppt_image(client,item,3,18)
-              if not b:return
-              try:
-                  im=Image.open(io.BytesIO(b))
-                  im.load()
-                  if im.width<200:return
-                  if im.format=='JPEG':return b
-                  buf=io.BytesIO()
-                  im.convert('RGB').save(buf,'JPEG',quality=94)
-                  return buf.getvalue()
-              except Exception:return
-          sources=[]
-          for i,(parent,slot) in enumerate([('51019524464',0),('51019524464',1),('51019524464',2),('51019524464',3),('51019524464',4)]):
-              with sh.environment({'GITHUB_RUN_ID':parent,'COURSE_SLOT':str(slot)}):
-                  files=sh.unseal(Path('source')/str(i)/'state.enc','state')
-                  spec=json.loads(files['specification.json'])
-                  sub=str(spec['lecture']['sub_id'])
-                  assert str(spec['course_id'])=='38361' and spec['lecture']['date']==['2026-12-17','2026-12-15','2026-12-10','2026-12-08','2026-12-03'][i]
-                  path=Path(f'{i}.db')
-                  path.write_bytes(files['database.db'])
-                  db=sqlite3.connect(path)
-                  txt=db.execute('select transcript from lectures where sub_id=? and course_id=?',(sub,'38361')).fetchone()[0]
-                  assert txt.strip()
-                  pages=db.execute('select page_num,created_sec from ppt_pages where sub_id=? order by created_sec',(sub,)).fetchall()
-                  plan=spec['plan']
-                  data=dict(text=txt,date=spec['lecture']['date'],pages=pages,duration=plan['audio_seconds'],blocks=[(x['start'],x['end']) for x in plan['blocks']])
+          from src.api.icourse import ICourseClient
+          from scripts import production_result_export as ex
+          logging.disable(logging.CRITICAL)
+          cid, date, expected = '37988', '2026-12-10', 6000.0
+          ff = imageio_ffmpeg.get_ffmpeg_exe()
+          def duration(path):
+              p = subprocess.run([ff,'-hide_banner','-i',path],capture_output=True,errors='ignore',text=True)
+              m = re.search(r'Duration: (\d+):(\d+):([0-9.]+)',p.stderr)
+              if not m or 'Audio:' not in p.stderr: raise ValueError('No audio')
+              h,m,s = map(float,m.groups())
+              return h*3600+m*60+s
+          def fetch():
+              global stage
+              stage = 'login'
+              c = ICourseClient(login_with_retry())
+              stage = 'listing'
+              ls = c.get_course_detail(cid)['lectures']
+              ids = {str(x['sub_id']) for x in ls if str(x['date'])[:10]==date and x.get('has_playback')}
+              if len(ids)!=1:
+                  raise SystemExit('Expected one playable lecture, got '+str(len(ids)))
+              sub = ids.pop()
+              stage = 'playback'
+              info = c.get_sub_info(cid,sub)
+              urls = [v.get('preview_url') for v in (info.get('video_list') or {}).values() if isinstance(v,dict)]
+              urls += [v for k,v in (info.get('playurl') or {}).items() if k!='now']
+              urls = list(dict.fromkeys(x for x in urls if isinstance(x,str) and x.endswith('.mp4')))
+              if not urls: raise SystemExit('No available playback')
+              last = 0
+              try: last=max([float(x['created_sec']) for x in c.get_ppt_list(cid,sub)] or [0])
+              except Exception: pass
+              stage = 'download'
+              url = c.sign_video_url(urls[min(attempt//2,len(urls)-1)], now=int(info['now']) if info.get('now') else None)
+              Path('media.mp4').unlink(missing_ok=True)
+              c.download_video(url,'media.mp4',1024*1024)
+              stage = 'duration'
+              sec = duration('media.mp4')
+              print('CHECK',cid,date,'seconds',sec,'last_slide',last,flush=True,file=report)
+              if sec < max(expected*0.90,last-10): raise ValueError('Short recording')
+              stage = 'decode'
+              subprocess.run([ff,'-y','-v','error','-xerror','-i','media.mp4','-vn','-ac','1','-ar','16000','-sample_fmt','s16','audio.flac'],check=True,stdout=sink,stderr=sink)
+              if abs(duration('audio.flac')-sec)>5: raise ValueError('Incomplete audio')
+              return Path('audio.flac').read_bytes()
+          import sys
+          report = sys.stdout
+          with open(os.devnull,'w') as sink:
+              for attempt in range(3):
                   try:
-                      results=runtime.shared_results(plan,require_complete=False)
-                      mat=assemble_material(plan,results,media_seconds=spec.get('media_seconds'),allow_short_missing=True)
-                      data.update(segments=mat['segments'],gaps=[g for x in mat['full_chunks'] for g in x.get('missing_intervals',[])])
-                  except Exception as err:
-                      print('timing issue',i,type(err).__name__,flush=True)
-                      meta=json.loads(db.execute('select value from meta where key=?',('qwen_pipeline:'+sub,)).fetchone()[0])
-                      data['segments']=meta.get('material',{}).get('segments',[])
-                  save(json.dumps(data,ensure_ascii=False).encode(),i,f'{i}.json.enc')
-                  print('text',i,len(txt),len(data.get('segments',[])),len(pages),flush=True)
-                  sources.append(sub)
-                  db.close()
-          with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-              client=ICourseClient(login_with_retry())
-          for i,sub in enumerate(sources):
-              try:
-                  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-                      items=client.get_ppt_list('38361',sub)
-                      with ThreadPoolExecutor(max_workers=4) as pool:
-                          pics=list(pool.map(fetch,items))
-                      buf=io.BytesIO()
-                      with zipfile.ZipFile(buf,'w') as z:
-                          for j,b in enumerate(pics):
-                              if b:z.writestr(f'{j}.jpg',b)
-                          z.writestr('times.json',json.dumps([x['created_sec'] for x in items]))
-                      save(buf.getvalue(),i,f'{i}.zip.enc')
-                  print('pages',i,len(items),sum(bool(b) for b in pics),len(buf.getvalue()),flush=True)
-              except Exception as err:print('page issue',i,type(err).__name__,flush=True)
+                      with contextlib.redirect_stdout(sink),contextlib.redirect_stderr(sink):
+                          data = fetch()
+                      break
+                  except Exception as e:
+                      print('ISSUE',cid,date,stage,type(e).__name__,flush=True)
+                      if attempt==2: raise SystemExit('Audio unavailable or incomplete')
+                      time.sleep(5)
+          ex.MAX_EXPORT=512*1024**2
+          Path(cid+'.flac.enc').write_bytes(ex.encrypt(data,bytes.fromhex('57b2a30b2eff26ad1bede5d077f6541ccb6c9b30cc623c603d5836e26b75e709'),int(cid),0))
+          print('SEALED',cid,date,len(data))
           PY
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: private-text
-          path: private/*.json.enc
+          name: private-lecture-audio
+          path: '*.flac.enc'
           retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-0
-          path: private/0.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-1
-          path: private/1.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-2
-          path: private/2.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-3
-          path: private/3.zip.enc
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: private-slides-4
-          path: private/4.zip.enc
-          retention-days: 1
+
+
+
